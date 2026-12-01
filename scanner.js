@@ -198,15 +198,28 @@
   function getSearchQueryFromUrl(site) {
     const params = new URLSearchParams(window.location.search);
     if (site === 'ebay') {
-      return (params.get('_nkw') || '').trim();
+      const nkw = (params.get('_nkw') || '').trim();
+      if (nkw) return nkw;
+      const bMatch = window.location.pathname.match(/^\/b\/([^/]+)/i);
+      if (bMatch) {
+        return decodeURIComponent(bMatch[1]).replace(/[-_]+/g, ' ').trim();
+      }
+      return '';
     }
     if (site === 'vinted') {
       const q = (params.get('search_text') || '').trim();
       if (q) return q;
-      // Fallback: extract category slug from /catalog/123-mens-coats
       const m = window.location.pathname.match(/\/catalog\/\d+-(.+)$/);
       if (m) {
         return decodeURIComponent(m[1]).replace(/[-_]+/g, ' ').trim();
+      }
+      // Category browse URLs like /men/accessories or /women/clothes/coats-and-jackets
+      const segs = window.location.pathname
+        .split('/')
+        .map((s) => decodeURIComponent(s).replace(/^\d+-/, '').replace(/[-_]+/g, ' ').trim())
+        .filter((s) => s && !/^(?:catalog|catalogue|brand|designer|member)$/i.test(s) && !/^\d+$/.test(s));
+      if (segs.length > 0) {
+        return segs.slice(-2).join(' ');
       }
       return '';
     }
@@ -214,12 +227,12 @@
   }
 
   /**
-   * Extract active listings from eBay /sch/* DOM (supports .su-card-container, .s-card, .s-item).
+   * Extract active listings from eBay /sch/* and /b/* DOM (supports .su-card-container, .s-card, .s-item, .brwrvr__item-card).
    */
   function scanEbaySearchCards(core, doc, fallbackCurrency) {
     const cards = Array.from(
       doc.querySelectorAll(
-        'ul.srp-results li.s-card, ul.srp-results li.s-item, .srp-river-results .su-card-container, li.s-card, li.s-item'
+        'ul.srp-results li.s-card, ul.srp-results li.s-item, .srp-river-results .su-card-container, li.brwrvr__item-card, li.s-card, li.s-item'
       )
     );
     const items = [];
@@ -230,7 +243,7 @@
       const card = cards[i];
       if (!card || seenEls.has(card)) continue;
       // Avoid double-scanning a .su-card-container nested inside a li.s-card
-      if (card.parentElement && card.parentElement.closest('li.s-card, li.s-item')) {
+      if (card.parentElement && card.parentElement.closest('li.s-card, li.s-item, li.brwrvr__item-card')) {
         continue;
       }
       seenEls.add(card);
@@ -243,7 +256,7 @@
       }
 
       const titleEl = card.querySelector(
-        '.s-card__title, .s-item__title, [role="heading"], h3'
+        '.s-card__title, .s-item__title, .bsig__title__text, [role="heading"], h3'
       );
       let title = titleEl ? (titleEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
       title = title
@@ -256,7 +269,7 @@
       }
 
       // Price (detect multi-span ranges like "£15.00 to £45.00" and skip them)
-      const priceEls = Array.from(card.querySelectorAll('.s-card__price, .s-item__price'));
+      const priceEls = Array.from(card.querySelectorAll('.s-card__price, .s-item__price, .bsig__price'));
       if (priceEls.length === 0) {
         continue;
       }
@@ -345,14 +358,30 @@
   }
 
   /**
-   * Extract active listings from Vinted UK /catalog* DOM.
+   * Extract active listings from Vinted UK catalog/category DOM.
    */
   function scanVintedCatalogCards(core, doc, fallbackCurrency) {
-    const cards = Array.from(
+    let cards = Array.from(
       doc.querySelectorAll(
-        '[data-testid="grid-item"], .feed-grid__item, [data-testid*="product-item"]'
+        '[data-testid="grid-item"], .feed-grid__item, [data-testid*="product-item"], .new-item-box__container'
       )
     );
+    if (cards.length === 0) {
+      // Resilient fallback: locate item links and walk up to their tile container
+      const seenCard = new Set();
+      const links = Array.from(doc.querySelectorAll('a[href*="/items/"]'));
+      cards = [];
+      for (const link of links) {
+        const wrapper =
+          link.closest('[data-testid*="item"], .feed-grid__item, .new-item-box__container, article, li') ||
+          link.parentElement;
+        if (wrapper && !seenCard.has(wrapper)) {
+          seenCard.add(wrapper);
+          cards.push(wrapper);
+        }
+      }
+    }
+
     const items = [];
     const seenUrls = new Set();
 
@@ -398,6 +427,11 @@
       }
       if (!priceText && rawTitleAttr) {
         const m = rawTitleAttr.match(/(?:£|€|\$)\s*[0-9]+(?:[.,][0-9]{1,2})?/);
+        if (m) priceText = m[0];
+      }
+      if (!priceText) {
+        const cardTxt = (card.textContent || '').replace(/\s+/g, ' ');
+        const m = cardTxt.match(/(?:£|€|\$)\s*[0-9]+(?:[.,][0-9]{1,2})?/);
         if (m) priceText = m[0];
       }
 
@@ -1586,12 +1620,11 @@
 
     const isStillSearchPage = () => {
       if (site === 'ebay') {
-        const p = new URLSearchParams(window.location.search);
-        return window.location.pathname.startsWith('/sch/') && p.get('LH_Sold') !== '1';
+        return core.isEbayBrowsePath(window.location.pathname, window.location.search);
       }
       if (site === 'vinted') {
         const p = new URLSearchParams(window.location.search);
-        return window.location.pathname.startsWith('/catalog') && p.get('flipcalc_sync') !== '1';
+        return core.isVintedBrowsePath(window.location.pathname) && p.get('flipcalc_sync') !== '1';
       }
       return false;
     };

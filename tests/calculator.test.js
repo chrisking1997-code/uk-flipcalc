@@ -473,3 +473,23 @@ test('rankGridDeals scores Vinted/eBay grid cards, recalculates filtered page me
   assert.equal(sniper.topDeals[0].timeLeftMinutes, 18);
 });
 
+test('isVintedBrowsePath and isEbayBrowsePath match category & search browse pages while excluding homepage/items/sold', () => {
+  assert.equal(core.isVintedBrowsePath('/catalog'), true);
+  assert.equal(core.isVintedBrowsePath('/catalog/5-men'), true);
+  assert.equal(core.isVintedBrowsePath('/men/accessories'), true);
+  assert.equal(core.isVintedBrowsePath('/women/clothes/coats-and-jackets'), true);
+  assert.equal(core.isVintedBrowsePath('/designer/stone-island'), true);
+  assert.equal(core.isVintedBrowsePath('/brand/53-nike'), true);
+  assert.equal(core.isVintedBrowsePath('/member/123456'), true);
+  assert.equal(core.isVintedBrowsePath('/'), false);
+  assert.equal(core.isVintedBrowsePath('/items/5512345-beanie'), false);
+  assert.equal(core.isVintedBrowsePath('/inbox'), false);
+  assert.equal(core.isVintedBrowsePath('/settings/profile'), false);
+
+  assert.equal(core.isEbayBrowsePath('/sch/i.html', '?_nkw=nike'), true);
+  assert.equal(core.isEbayBrowsePath('/sch/i.html', '?_nkw=nike&LH_Sold=1'), false);
+  assert.equal(core.isEbayBrowsePath('/b/Mens-Accessories/4250/bn_1642245', ''), true);
+  assert.equal(core.isEbayBrowsePath('/itm/123456789', ''), false);
+});
+
+

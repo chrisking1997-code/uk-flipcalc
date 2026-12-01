@@ -1840,13 +1840,13 @@
       startHydrationObserver();
     }
 
-    // Handle SPA route changes (e.g. clicking a recommended item or navigating back to catalog on Vinted)
+    // Handle SPA route changes (e.g. clicking a recommended item or navigating back to catalog/category on Vinted)
     let lastUrl = window.location.href;
     let urlTimer = null;
     const onUrlChange = () => {
       if (window.location.href !== lastUrl) {
         lastUrl = window.location.href;
-        if (SITE === 'vinted' && window.location.pathname.startsWith('/catalog')) {
+        if (SITE === 'vinted' && !window.location.pathname.startsWith('/items/')) {
           clearInterval(urlTimer);
           window.removeEventListener('popstate', onUrlChange);
           if (observer) {
@@ -1884,36 +1884,64 @@
     urlTimer = setInterval(onUrlChange, 1000);
   }
 
+  let spaWatcherTimer = null;
+  function ensureVintedSpaWatcher() {
+    if (SITE !== 'vinted' || spaWatcherTimer) {
+      return;
+    }
+    let watchedUrl = window.location.href;
+    spaWatcherTimer = setInterval(() => {
+      if (window.location.href !== watchedUrl) {
+        watchedUrl = window.location.href;
+        clearInterval(spaWatcherTimer);
+        spaWatcherTimer = null;
+        bootstrap();
+      }
+    }, 600);
+  }
+
   function bootstrap() {
-    if (SITE === 'ebay' && window.location.pathname.startsWith('/sch/')) {
+    if (SITE === 'ebay') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('LH_Sold') === '1') {
+      if (window.location.pathname.startsWith('/sch/') && params.get('LH_Sold') === '1') {
         initSoldSearchSyncWidget();
-      } else if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
-        window.UKFlipCalcScanner.init({
-          core,
-          siteInfo: SITE_INFO,
-          onLeaveSearchPage: bootstrap
-        });
+        return;
       }
-      return;
+      if (core.isEbayBrowsePath(window.location.pathname, window.location.search)) {
+        if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
+          window.UKFlipCalcScanner.init({
+            core,
+            siteInfo: SITE_INFO,
+            onLeaveSearchPage: bootstrap
+          });
+        }
+        return;
+      }
     }
-    if (SITE === 'vinted' && window.location.pathname.startsWith('/catalog')) {
+
+    if (SITE === 'vinted') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('flipcalc_sync') === '1') {
+      if (window.location.pathname.startsWith('/catalog') && params.get('flipcalc_sync') === '1') {
         initVintedCatalogSyncWidget();
-      } else if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
-        window.UKFlipCalcScanner.init({
-          core,
-          siteInfo: SITE_INFO,
-          onLeaveSearchPage: bootstrap
-        });
+        return;
       }
-      return;
+      if (core.isVintedBrowsePath(window.location.pathname)) {
+        if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
+          window.UKFlipCalcScanner.init({
+            core,
+            siteInfo: SITE_INFO,
+            onLeaveSearchPage: bootstrap
+          });
+        }
+        return;
+      }
+      if (!window.location.pathname.startsWith('/items/')) {
+        // On Vinted homepage / non-browse pages, stay invisible and wait for Next.js SPA navigation
+        ensureVintedSpaWatcher();
+        return;
+      }
     }
-    if (SITE === 'vinted' && !window.location.pathname.startsWith('/items/')) {
-      return;
-    }
+
     if (!document.getElementById(HOST_ID)) {
       createWidget();
     }

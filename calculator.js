@@ -1799,6 +1799,38 @@
     };
   }
 
+  /**
+   * Return true if a Vinted pathname is a catalog, search, category, brand, or member wardrobe browse page.
+   */
+  function isVintedBrowsePath(pathname) {
+    const p = String(pathname || '').toLowerCase();
+    if (!p || p === '/') {
+      return false;
+    }
+    if (
+      /^\/(?:items|inbox|messages|settings|wallet|help|checkout|transaction|login|signup|register|oauth|how_it_works|about|trust|privacy|terms|cookies|safety|press|jobs|sell)\b/.test(
+        p
+      )
+    ) {
+      return false;
+    }
+    return /^\/(?:catalog|catalogue|men|women|kids|home|electronics|entertainment|books|hobbies|sports|designer|brand|beauty|pet-care|member\/\d+)\b/.test(
+      p
+    );
+  }
+
+  /**
+   * Return true if an eBay pathname/search is an active search (/sch/* without LH_Sold=1) or category browse (/b/*) page.
+   */
+  function isEbayBrowsePath(pathname, search) {
+    const p = String(pathname || '').toLowerCase();
+    const params = new URLSearchParams(String(search || ''));
+    if (params.get('LH_Sold') === '1') {
+      return false;
+    }
+    return p.startsWith('/sch/') || p.startsWith('/b/');
+  }
+
   const api = {
     CURRENCIES,
     FALLBACK_FX_RATES,
@@ -1835,7 +1867,9 @@
     parseBidCount,
     matchesScannerTitleFilter,
     scoreGridListing,
-    rankGridDeals
+    rankGridDeals,
+    isVintedBrowsePath,
+    isEbayBrowsePath
   };
 
   if (typeof module !== 'undefined' && module.exports) {

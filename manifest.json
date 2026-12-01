@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "UK FlipCalc — Global eBay & Vinted",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Search-page Deal Scanner & eBay Auction Sniper plus floating profit/ROI/max-offer calculator with Vinted UK & global eBay Sold Comps.",
   "icons": {
     "16": "icons/icon16.png",
@@ -44,8 +44,14 @@
         "https://www.ebay.fr/sch/*",
         "https://www.ebay.ca/sch/*",
         "https://www.ebay.it/sch/*",
-        "https://www.vinted.co.uk/items/*",
-        "https://www.vinted.co.uk/catalog*"
+        "https://www.ebay.co.uk/b/*",
+        "https://www.ebay.com/b/*",
+        "https://www.ebay.de/b/*",
+        "https://www.ebay.com.au/b/*",
+        "https://www.ebay.fr/b/*",
+        "https://www.ebay.ca/b/*",
+        "https://www.ebay.it/b/*",
+        "https://www.vinted.co.uk/*"
       ],
       "js": [
         "calculator.js",
