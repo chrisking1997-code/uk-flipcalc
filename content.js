@@ -1840,11 +1840,24 @@
       startHydrationObserver();
     }
 
-    // Handle SPA route changes (e.g. clicking a recommended item on Vinted)
+    // Handle SPA route changes (e.g. clicking a recommended item or navigating back to catalog on Vinted)
     let lastUrl = window.location.href;
+    let urlTimer = null;
     const onUrlChange = () => {
       if (window.location.href !== lastUrl) {
         lastUrl = window.location.href;
+        if (SITE === 'vinted' && window.location.pathname.startsWith('/catalog')) {
+          clearInterval(urlTimer);
+          window.removeEventListener('popstate', onUrlChange);
+          if (observer) {
+            observer.disconnect();
+          }
+          if (host && host.parentNode) {
+            host.parentNode.removeChild(host);
+          }
+          bootstrap();
+          return;
+        }
         els.resaleInput.value = '';
         rawCompsItems = [];
         lastCompsSummary = null;
@@ -1868,19 +1881,42 @@
     }
 
     window.addEventListener('popstate', onUrlChange);
-    setInterval(onUrlChange, 1000);
+    urlTimer = setInterval(onUrlChange, 1000);
   }
 
   function bootstrap() {
     if (SITE === 'ebay' && window.location.pathname.startsWith('/sch/')) {
-      initSoldSearchSyncWidget();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('LH_Sold') === '1') {
+        initSoldSearchSyncWidget();
+      } else if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
+        window.UKFlipCalcScanner.init({
+          core,
+          siteInfo: SITE_INFO,
+          onLeaveSearchPage: bootstrap
+        });
+      }
       return;
     }
     if (SITE === 'vinted' && window.location.pathname.startsWith('/catalog')) {
-      initVintedCatalogSyncWidget();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('flipcalc_sync') === '1') {
+        initVintedCatalogSyncWidget();
+      } else if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
+        window.UKFlipCalcScanner.init({
+          core,
+          siteInfo: SITE_INFO,
+          onLeaveSearchPage: bootstrap
+        });
+      }
       return;
     }
-    createWidget();
+    if (SITE === 'vinted' && !window.location.pathname.startsWith('/items/')) {
+      return;
+    }
+    if (!document.getElementById(HOST_ID)) {
+      createWidget();
+    }
   }
 
   if (document.readyState === 'loading') {

@@ -1484,6 +1484,321 @@
     };
   }
 
+  /**
+   * Parse auction remaining time strings (EN/DE/FR/IT) into total minutes.
+   * Examples: "12m left", "2h 15m", "1d 4h", "45s left", "2 Std. 30 Min.", "1 j 2 h".
+   */
+  function parseTimeLeftMinutes(rawText) {
+    if (!rawText || typeof rawText !== 'string') {
+      return null;
+    }
+    const text = rawText.replace(/\u00a0/g, ' ').trim();
+    if (!text) {
+      return null;
+    }
+
+    let totalMinutes = 0;
+    let matched = false;
+
+    const dayMatch = text.match(/(\d+)\s*(?:d(?:ays?)?|t\.?|tage?n?|j(?:ours?)?|g(?:iorni?)?)\b/i);
+    if (dayMatch) {
+      totalMinutes += parseInt(dayMatch[1], 10) * 1440;
+      matched = true;
+    }
+
+    const hourMatch = text.match(/(\d+)\s*(?:h(?:rs?|ours?)?|std\.?|stunde?n?|heures?|ore?|o)\b/i);
+    if (hourMatch) {
+      totalMinutes += parseInt(hourMatch[1], 10) * 60;
+      matched = true;
+    }
+
+    const minMatch = text.match(/(\d+)\s*(?:m(?:ins?|inutes?)?|min\.?)\b/i);
+    if (minMatch) {
+      totalMinutes += parseInt(minMatch[1], 10);
+      matched = true;
+    }
+
+    const secMatch = text.match(/(\d+)\s*(?:s(?:ecs?|econds?)?|sek\.?)\b/i);
+    if (secMatch) {
+      totalMinutes += parseInt(secMatch[1], 10) / 60;
+      matched = true;
+    }
+
+    if (!matched) {
+      return null;
+    }
+    return Math.max(0.5, Math.round(totalMinutes * 10) / 10);
+  }
+
+  /**
+   * Parse auction bid count strings (EN/DE/FR/IT), e.g. "0 bids", "3 bids", "2 Gebote".
+   */
+  function parseBidCount(rawText) {
+    if (!rawText || typeof rawText !== 'string') {
+      return null;
+    }
+    const m = rawText.match(/(\d+)\s*(?:bids?|gebote?n?|ench[eè]res?|offert[ae])\b/i);
+    if (!m) {
+      return null;
+    }
+    const val = parseInt(m[1], 10);
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+
+  /**
+   * Match a listing title against a quick scanner filter expression.
+   * Supports include words and "-exclude" words, e.g. "jacket -kids -vest".
+   */
+  function matchesScannerTitleFilter(title, filterExpr) {
+    const raw = String(filterExpr || '').trim();
+    if (!raw) {
+      return true;
+    }
+    const hay = String(title || '').toLowerCase();
+    const parts = raw.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const part of parts) {
+      if (part.startsWith('-') && part.length > 1) {
+        const neg = part.slice(1);
+        if (hay.includes(neg)) {
+          return false;
+        }
+      } else if (!hay.includes(part)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function parseNumber(val, fallback) {
+    if (val === '' || val === null || val === undefined) {
+      return fallback;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  }
+
+  /**
+   * Score a single search-grid listing against a target resale benchmark price.
+   */
+  function scoreGridListing(item, options) {
+    const opts = options || {};
+    const targetCurrency = String(opts.targetCurrency || 'GBP').toUpperCase();
+    const benchmarkPrice = parseNumber(opts.benchmarkPrice, 0);
+    const platform = opts.platform || 'ebay_private';
+    const customFeePct = parseNumber(opts.customFeePct, 0);
+    const outboundShipping = parseNumber(opts.outboundShipping, 3.5);
+    const defaultInbound = parseNumber(opts.defaultInboundShipping, 0);
+    const minProfit = Number.isFinite(Number(opts.minProfit)) ? Number(opts.minProfit) : 10;
+    const minRoiPct = Number.isFinite(Number(opts.minRoiPct)) ? Number(opts.minRoiPct) : 25;
+    const sniperMaxMinutes = Number.isFinite(Number(opts.sniperMaxMinutes))
+      ? Number(opts.sniperMaxMinutes)
+      : 60;
+    const fxRates = opts.fxRates || FALLBACK_FX_RATES;
+
+    const itemCurrency = String(item.currency || targetCurrency).toUpperCase();
+    const buyPrice = convertCurrency(parseNumber(item.price, 0), itemCurrency, targetCurrency, fxRates) || 0;
+    const rawShipping =
+      item.shipping !== null && item.shipping !== undefined && Number.isFinite(Number(item.shipping))
+        ? Number(item.shipping)
+        : defaultInbound;
+    const inboundShipping =
+      convertCurrency(rawShipping, itemCurrency, targetCurrency, fxRates) || 0;
+    const buyTotal = round2(buyPrice + inboundShipping);
+
+    const calc = calculateFlip({
+      buyPrice,
+      inboundShipping,
+      outboundShipping,
+      resalePrice: benchmarkPrice > 0 ? benchmarkPrice : '',
+      platform,
+      customFeePct,
+      currency: targetCurrency,
+      targetRoiPct: minRoiPct,
+      fxRates
+    });
+
+    const netProfit = calc.netProfit;
+    const roiPct = calc.roiPct;
+    const discountPct =
+      benchmarkPrice > 0 ? Math.round(((benchmarkPrice - buyTotal) / benchmarkPrice) * 1000) / 10 : null;
+
+    const listingType = item.listingType || 'unknown';
+    const timeLeftMinutes =
+      item.timeLeftMinutes !== undefined && item.timeLeftMinutes !== null
+        ? Number(item.timeLeftMinutes)
+        : parseTimeLeftMinutes(item.timeLeftText || '');
+    const bidCount =
+      item.bidCount !== undefined && item.bidCount !== null
+        ? Number(item.bidCount)
+        : parseBidCount(item.bidsText || '');
+
+    const isSniperAuction =
+      listingType === 'auction' && timeLeftMinutes !== null && timeLeftMinutes <= sniperMaxMinutes;
+
+    let tier = 'skip';
+    if (benchmarkPrice > 0 && netProfit !== null && roiPct !== null) {
+      if (netProfit >= minProfit && roiPct >= minRoiPct) {
+        tier = 'deal';
+      } else if (netProfit > 0 && (roiPct >= 10 || (discountPct !== null && discountPct >= 20))) {
+        tier = 'watch';
+      }
+    }
+
+    return Object.assign({}, item, {
+      buyPrice,
+      inboundShipping,
+      buyTotal,
+      targetCurrency,
+      benchmarkPrice: round2(benchmarkPrice),
+      netProfit,
+      roiPct,
+      discountPct,
+      breakEvenPrice: calc.breakEvenPrice,
+      platformFee: calc.platformFee,
+      listingType,
+      timeLeftMinutes,
+      bidCount,
+      isSniperAuction,
+      tier
+    });
+  }
+
+  /**
+   * Analyze a full search/catalog page of listings, compute or apply a resale benchmark,
+   * score every card, apply filters (deals / BIN / auction / sniper / maxBids / titleFilter),
+   * and rank the top opportunities.
+   */
+  function rankGridDeals(items, options) {
+    const opts = options || {};
+    const targetCurrency = String(opts.targetCurrency || 'GBP').toUpperCase();
+    const fxRates = opts.fxRates || FALLBACK_FX_RATES;
+    const titleFilter = String(opts.titleFilter || '').trim();
+    const filterMode = opts.filterMode || 'all';
+    const maxBids =
+      opts.maxBids !== undefined && opts.maxBids !== null && opts.maxBids !== ''
+        ? Number(opts.maxBids)
+        : null;
+    const sniperMaxMinutes = Number.isFinite(Number(opts.sniperMaxMinutes))
+      ? Number(opts.sniperMaxMinutes)
+      : 60;
+
+    const validItems = Array.isArray(items)
+      ? items.filter((it) => it && Number.isFinite(Number(it.price)) && Number(it.price) > 0)
+      : [];
+
+    const titleMatchedItems = titleFilter
+      ? validItems.filter((it) => matchesScannerTitleFilter(it.title, titleFilter))
+      : validItems;
+
+    // Page baseline computed from currently matched listings (with IQR outlier trimming)
+    const pageSummary = analyzeSoldComps(
+      titleMatchedItems.map((it) => ({
+        title: it.title,
+        price: Number(it.price),
+        currency: it.currency || targetCurrency
+      })),
+      {
+        targetCurrency,
+        marketCurrency: targetCurrency,
+        fxRates,
+        query: ''
+      }
+    );
+
+    const customBenchmark = parseNumber(opts.customBenchmark, 0);
+    const externalBenchmark = parseNumber(opts.externalBenchmark, 0);
+
+    let benchmarkPrice = 0;
+    let benchmarkSource = 'none';
+    if (customBenchmark > 0) {
+      benchmarkPrice = round2(customBenchmark);
+      benchmarkSource = 'custom';
+    } else if (externalBenchmark > 0) {
+      benchmarkPrice = round2(externalBenchmark);
+      benchmarkSource = opts.externalBenchmarkLabel || 'external';
+    } else if (pageSummary && pageSummary.median && pageSummary.count >= 3) {
+      benchmarkPrice = pageSummary.median;
+      benchmarkSource = 'page_median';
+    }
+
+    const scoreOpts = Object.assign({}, opts, {
+      targetCurrency,
+      benchmarkPrice,
+      sniperMaxMinutes,
+      fxRates
+    });
+
+    const scoredAll = titleMatchedItems.map((it) => scoreGridListing(it, scoreOpts));
+    const deals = scoredAll.filter((it) => it.tier === 'deal');
+    const watches = scoredAll.filter((it) => it.tier === 'watch');
+    const sniperDeals = scoredAll.filter((it) => it.isSniperAuction && (it.tier === 'deal' || it.tier === 'watch'));
+
+    let filtered = scoredAll.slice();
+    if (filterMode === 'deals') {
+      filtered = filtered.filter((it) => it.tier === 'deal');
+    } else if (filterMode === 'bin') {
+      filtered = filtered.filter((it) => it.listingType === 'bin');
+    } else if (filterMode === 'auction') {
+      filtered = filtered.filter((it) => it.listingType === 'auction');
+    } else if (filterMode === 'sniper') {
+      filtered = filtered.filter((it) => it.isSniperAuction);
+    }
+
+    if (maxBids !== null && Number.isFinite(maxBids) && maxBids >= 0) {
+      filtered = filtered.filter((it) => it.listingType !== 'auction' || it.bidCount === null || it.bidCount <= maxBids);
+    }
+
+    filtered.sort((a, b) => {
+      if (filterMode === 'sniper') {
+        const aTime = a.timeLeftMinutes !== null ? a.timeLeftMinutes : Number.POSITIVE_INFINITY;
+        const bTime = b.timeLeftMinutes !== null ? b.timeLeftMinutes : Number.POSITIVE_INFINITY;
+        if (aTime !== bTime) {
+          return aTime - bTime;
+        }
+      }
+      const aProfit = a.netProfit !== null ? a.netProfit : -Infinity;
+      const bProfit = b.netProfit !== null ? b.netProfit : -Infinity;
+      if (bProfit !== aProfit) {
+        return bProfit - aProfit;
+      }
+      const aRoi = a.roiPct !== null ? a.roiPct : -Infinity;
+      const bRoi = b.roiPct !== null ? b.roiPct : -Infinity;
+      return bRoi - aRoi;
+    });
+
+    const topDeals = scoredAll
+      .filter((it) => it.tier === 'deal' || it.tier === 'watch')
+      .filter((it) => {
+        if (filterMode === 'bin') return it.listingType === 'bin';
+        if (filterMode === 'auction') return it.listingType === 'auction';
+        if (filterMode === 'sniper') return it.isSniperAuction;
+        return true;
+      })
+      .filter((it) => maxBids === null || !Number.isFinite(maxBids) || it.listingType !== 'auction' || it.bidCount === null || it.bidCount <= maxBids)
+      .sort((a, b) => {
+        if (filterMode === 'sniper') {
+          const aTime = a.timeLeftMinutes !== null ? a.timeLeftMinutes : Number.POSITIVE_INFINITY;
+          const bTime = b.timeLeftMinutes !== null ? b.timeLeftMinutes : Number.POSITIVE_INFINITY;
+          if (aTime !== bTime) return aTime - bTime;
+        }
+        return (b.netProfit || -Infinity) - (a.netProfit || -Infinity);
+      });
+
+    return {
+      totalOnPage: validItems.length,
+      matchedCount: titleMatchedItems.length,
+      benchmarkPrice,
+      benchmarkSource,
+      pageSummary,
+      scoredAll,
+      deals,
+      watches,
+      sniperDeals,
+      filtered,
+      topDeals
+    };
+  }
+
   const api = {
     CURRENCIES,
     FALLBACK_FX_RATES,
@@ -1506,6 +1821,7 @@
     buildMarketCompsUrl,
     formatMoney,
     formatGBP,
+    isRangePriceText,
     isBotChallengeHtml,
     parseEbaySoldDocument,
     parseEbaySoldHtmlString,
@@ -1514,7 +1830,12 @@
     parseVintedCatalogDocument,
     filterRelevantComps,
     analyzeSoldComps,
-    evaluateFlipVerdict
+    evaluateFlipVerdict,
+    parseTimeLeftMinutes,
+    parseBidCount,
+    matchesScannerTitleFilter,
+    scoreGridListing,
+    rankGridDeals
   };
 
   if (typeof module !== 'undefined' && module.exports) {

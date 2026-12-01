@@ -372,3 +372,104 @@ test('parseVintedApiItems parses legacy and 2026 edge Vinted JSON items, prepend
     currency: 'GBP'
   });
 });
+
+test('parseTimeLeftMinutes and parseBidCount parse EN/DE/FR/IT auction metadata accurately', () => {
+  assert.equal(core.parseTimeLeftMinutes('24m left'), 24);
+  assert.equal(core.parseTimeLeftMinutes('2h 15m left'), 135);
+  assert.equal(core.parseTimeLeftMinutes('1d 3h'), 1620);
+  assert.equal(core.parseTimeLeftMinutes('40s left'), 0.7);
+  assert.equal(core.parseTimeLeftMinutes('Noch 2 Std. 30 Min.'), 150);
+  assert.equal(core.parseTimeLeftMinutes('1 j 2 h'), 1560);
+  assert.equal(core.parseTimeLeftMinutes('Buy it now'), null);
+
+  assert.equal(core.parseBidCount('0 bids'), 0);
+  assert.equal(core.parseBidCount('3 bids · 12m left'), 3);
+  assert.equal(core.parseBidCount('1 Gebot'), 1);
+  assert.equal(core.parseBidCount('4 offerte'), 4);
+  assert.equal(core.parseBidCount('Free postage'), null);
+});
+
+test('matchesScannerTitleFilter supports include and -exclude keywords', () => {
+  assert.equal(core.matchesScannerTitleFilter('Stone Island Primaloft Jacket Size L', 'jacket -kids -cap'), true);
+  assert.equal(core.matchesScannerTitleFilter('Stone Island Kids Jacket Age 10', 'jacket -kids -cap'), false);
+  assert.equal(core.matchesScannerTitleFilter('Stone Island Beanie Hat', 'jacket -kids'), false);
+  assert.equal(core.matchesScannerTitleFilter('Anything', ''), true);
+});
+
+test('rankGridDeals scores Vinted/eBay grid cards, recalculates filtered page median, and ranks Sniper auctions by time left', () => {
+  const listings = [
+    { id: '1', title: 'Stone Island Puffer Jacket Black', price: 110, shipping: 4, currency: 'GBP', listingType: 'bin' },
+    { id: '2', title: 'Stone Island Puffer Jacket Navy', price: 220, shipping: 0, currency: 'GBP', listingType: 'bin' },
+    { id: '3', title: 'Stone Island Puffer Jacket Olive', price: 240, shipping: 0, currency: 'GBP', listingType: 'bin' },
+    { id: '4', title: 'Stone Island Puffer Jacket Grey', price: 250, shipping: 0, currency: 'GBP', listingType: 'bin' },
+    { id: '5', title: 'Stone Island Beanie Cap', price: 25, shipping: 0, currency: 'GBP', listingType: 'bin' },
+    {
+      id: '6',
+      title: 'Stone Island Puffer Jacket L',
+      price: 120,
+      shipping: 5,
+      currency: 'GBP',
+      listingType: 'auction',
+      bidCount: 1,
+      timeLeftText: '18m left'
+    },
+    {
+      id: '7',
+      title: 'Stone Island Puffer Jacket M',
+      price: 95,
+      shipping: 5,
+      currency: 'GBP',
+      listingType: 'auction',
+      bidCount: 6,
+      timeLeftText: '45m left'
+    },
+    {
+      id: '8',
+      title: 'Stone Island Puffer Jacket XL',
+      price: 100,
+      shipping: 0,
+      currency: 'GBP',
+      listingType: 'auction',
+      bidCount: 0,
+      timeLeftText: '50m left'
+    }
+  ];
+
+  // 1) Title filter excludes beanie; page median computed strictly from jackets; external Sold median overrides cleanly
+  const soldBench = core.rankGridDeals(listings, {
+    targetCurrency: 'GBP',
+    titleFilter: 'jacket -beanie',
+    externalBenchmark: 230,
+    externalBenchmarkLabel: 'eBay UK Sold',
+    platform: 'ebay_private',
+    outboundShipping: 5,
+    minProfit: 20,
+    minRoiPct: 25
+  });
+  assert.equal(soldBench.matchedCount, 7);
+  assert.equal(soldBench.benchmarkPrice, 230);
+  assert.equal(soldBench.benchmarkSource, 'eBay UK Sold');
+  assert.ok(soldBench.deals.length >= 4);
+  // Top deal by profit should be £95+£5=£100 -> £230 - £100 - £5 = +£125 profit
+  assert.equal(soldBench.topDeals[0].id, '7');
+  assert.equal(soldBench.topDeals[0].netProfit, 125);
+
+  // 2) Sniper mode + maxBids <= 2: filters out item 7 (6 bids) and sorts ending-soonest first (18m before 50m!)
+  const sniper = core.rankGridDeals(listings, {
+    targetCurrency: 'GBP',
+    titleFilter: 'jacket',
+    externalBenchmark: 230,
+    platform: 'ebay_private',
+    outboundShipping: 5,
+    filterMode: 'sniper',
+    maxBids: 2,
+    sniperMaxMinutes: 60
+  });
+  assert.deepEqual(
+    sniper.topDeals.map((d) => d.id),
+    ['6', '8']
+  );
+  assert.equal(sniper.topDeals[0].isSniperAuction, true);
+  assert.equal(sniper.topDeals[0].timeLeftMinutes, 18);
+});
+
