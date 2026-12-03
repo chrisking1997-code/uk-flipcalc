@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "UK FlipCalc — Global eBay & Vinted",
-  "version": "2.4.1",
-  "description": "Search-page Deal Scanner & eBay Auction Sniper plus floating profit/ROI/max-offer calculator with Vinted UK & global eBay Sold Comps.",
+  "name": "UK FlipCalc — eBay, Vinted & Amazon",
+  "version": "2.5.0",
+  "description": "Search-page Deal Scanner, eBay Auction Sniper, Amazon Resale scanner & floating profit/ROI calculator with Vinted UK, eBay Sold Comps & Amazon retail ceiling.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -51,7 +51,19 @@
         "https://www.ebay.fr/b/*",
         "https://www.ebay.ca/b/*",
         "https://www.ebay.it/b/*",
-        "https://www.vinted.co.uk/*"
+        "https://www.vinted.co.uk/*",
+        "https://www.amazon.co.uk/dp/*",
+        "https://www.amazon.co.uk/*/dp/*",
+        "https://www.amazon.co.uk/gp/product/*",
+        "https://www.amazon.co.uk/s*",
+        "https://www.amazon.com/dp/*",
+        "https://www.amazon.com/*/dp/*",
+        "https://www.amazon.com/gp/product/*",
+        "https://www.amazon.com/s*",
+        "https://www.amazon.de/dp/*",
+        "https://www.amazon.de/*/dp/*",
+        "https://www.amazon.de/gp/product/*",
+        "https://www.amazon.de/s*"
       ],
       "js": [
         "calculator.js",
@@ -75,7 +87,10 @@
         "https://www.ebay.fr/*",
         "https://www.ebay.ca/*",
         "https://www.ebay.it/*",
-        "https://www.vinted.co.uk/*"
+        "https://www.vinted.co.uk/*",
+        "https://www.amazon.co.uk/*",
+        "https://www.amazon.com/*",
+        "https://www.amazon.de/*"
       ]
     }
   ]

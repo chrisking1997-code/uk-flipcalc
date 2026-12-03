@@ -307,6 +307,33 @@
     if (host.endsWith('vinted.co.uk')) {
       return { site: 'vinted', marketId: 'ebay_uk', siteLabel: 'Vinted UK', currency: 'GBP' };
     }
+    if (host.endsWith('amazon.co.uk')) {
+      return {
+        site: 'amazon',
+        marketId: 'ebay_uk',
+        siteLabel: 'Amazon UK',
+        currency: 'GBP',
+        amazonDomain: 'www.amazon.co.uk'
+      };
+    }
+    if (host.endsWith('amazon.com')) {
+      return {
+        site: 'amazon',
+        marketId: 'ebay_us',
+        siteLabel: 'Amazon US',
+        currency: 'USD',
+        amazonDomain: 'www.amazon.com'
+      };
+    }
+    if (host.endsWith('amazon.de')) {
+      return {
+        site: 'amazon',
+        marketId: 'ebay_de',
+        siteLabel: 'Amazon DE',
+        currency: 'EUR',
+        amazonDomain: 'www.amazon.de'
+      };
+    }
     return null;
   }
 
@@ -1831,6 +1858,51 @@
     return p.startsWith('/sch/') || p.startsWith('/b/');
   }
 
+  /**
+   * Map a working currency (GBP/USD/EUR) to the matching Amazon store domain.
+   */
+  function getAmazonDomainForCurrency(currency) {
+    const code = String(currency || 'GBP').toUpperCase();
+    if (code === 'USD') return 'www.amazon.com';
+    if (code === 'EUR') return 'www.amazon.de';
+    return 'www.amazon.co.uk';
+  }
+
+  /**
+   * Build an Amazon search URL (optionally scoped to Amazon Resale / Warehouse Deals
+   * or tagged with flipcalc_amz_ref=1 for retail-ceiling price sync).
+   */
+  function buildAmazonSearchUrl(rawTitle, currencyOrDomain, maxWords, opts) {
+    const options = opts || {};
+    const query = cleanTitleForSearch(rawTitle, maxWords || 6) || String(rawTitle || '').trim();
+    const target = String(currencyOrDomain || 'GBP');
+    const domain = target.includes('amazon.') ? target : getAmazonDomainForCurrency(target);
+    const params = new URLSearchParams({ k: query });
+    if (options.resaleOnly) {
+      params.set('i', 'warehouse-deals');
+    }
+    if (options.withRefFlag) {
+      params.set('flipcalc_amz_ref', '1');
+    }
+    return `https://${domain}/s?${params.toString()}`;
+  }
+
+  /**
+   * Return true if an Amazon pathname is a product detail page (/dp/ASIN or /gp/product/ASIN).
+   */
+  function isAmazonItemPath(pathname) {
+    const p = String(pathname || '');
+    return /\/(?:dp|gp\/product)\/[A-Z0-9]{10}\b/i.test(p);
+  }
+
+  /**
+   * Return true if an Amazon pathname is a search results page (/s).
+   */
+  function isAmazonBrowsePath(pathname) {
+    const p = String(pathname || '').toLowerCase();
+    return p === '/s' || p.startsWith('/s/') || p.startsWith('/s?');
+  }
+
   const api = {
     CURRENCIES,
     FALLBACK_FX_RATES,
@@ -1851,6 +1923,8 @@
     buildVintedCompsUrl,
     buildVintedApiPath,
     buildMarketCompsUrl,
+    getAmazonDomainForCurrency,
+    buildAmazonSearchUrl,
     formatMoney,
     formatGBP,
     isRangePriceText,
@@ -1869,7 +1943,9 @@
     scoreGridListing,
     rankGridDeals,
     isVintedBrowsePath,
-    isEbayBrowsePath
+    isEbayBrowsePath,
+    isAmazonItemPath,
+    isAmazonBrowsePath
   };
 
   if (typeof module !== 'undefined' && module.exports) {

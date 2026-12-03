@@ -492,4 +492,31 @@ test('isVintedBrowsePath and isEbayBrowsePath match category & search browse pag
   assert.equal(core.isEbayBrowsePath('/itm/123456789', ''), false);
 });
 
+test('Amazon UK/US/DE site detection, Resale & Ref URL builders, and route matchers work accurately', () => {
+  assert.deepEqual(core.detectSiteFromHost('www.amazon.co.uk'), {
+    site: 'amazon',
+    marketId: 'ebay_uk',
+    siteLabel: 'Amazon UK',
+    currency: 'GBP',
+    amazonDomain: 'www.amazon.co.uk'
+  });
+  assert.equal(core.detectSiteFromHost('www.amazon.com').currency, 'USD');
+  assert.equal(core.detectSiteFromHost('www.amazon.de').currency, 'EUR');
+
+  const refUrl = core.buildAmazonSearchUrl('Sony WH-1000XM5 Headphones BNIB UK', 'GBP', 6, { withRefFlag: true });
+  assert.match(refUrl, /^https:\/\/www\.amazon\.co\.uk\/s\?/);
+  assert.match(refUrl, /k=Sony\+WH-1000XM5\+Headphones/);
+  assert.match(refUrl, /flipcalc_amz_ref=1/);
+
+  const resaleUrl = core.buildAmazonSearchUrl('Casio fx-CG50', 'GBP', 6, { resaleOnly: true });
+  assert.match(resaleUrl, /i=warehouse-deals/);
+
+  assert.equal(core.isAmazonItemPath('/Sony-WH-1000XM5/dp/B09Y2MYL5C/ref=sr_1_3'), true);
+  assert.equal(core.isAmazonItemPath('/gp/product/B09Y2MYL5C'), true);
+  assert.equal(core.isAmazonItemPath('/s'), false);
+  assert.equal(core.isAmazonBrowsePath('/s'), true);
+  assert.equal(core.isAmazonBrowsePath('/dp/B09Y2MYL5C'), false);
+});
+
+
 

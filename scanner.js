@@ -223,6 +223,9 @@
       }
       return '';
     }
+    if (site === 'amazon') {
+      return (params.get('k') || params.get('field-keywords') || '').trim();
+    }
     return '';
   }
 
@@ -483,6 +486,114 @@
     const url = new URL(window.location.href);
     url.searchParams.set('order', order);
     return url.toString();
+  }
+
+  function buildAmazonResaleUrl(resaleOnly) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('flipcalc_amz_ref');
+    if (resaleOnly) {
+      url.searchParams.set('i', 'warehouse-deals');
+    } else {
+      url.searchParams.delete('i');
+    }
+    return url.toString();
+  }
+
+  /**
+   * Extract listings from Amazon /s search result cards (including RRP/Was discounts & Amazon Resale).
+   */
+  function scanAmazonSearchCards(core, doc, fallbackCurrency) {
+    const cards = Array.from(
+      doc.querySelectorAll('[data-component-type="s-search-result"][data-asin]')
+    );
+    const items = [];
+    const seenAsins = new Set();
+    const isWarehousePage = new URLSearchParams(window.location.search).get('i') === 'warehouse-deals';
+    const origin = window.location && window.location.origin ? window.location.origin : 'https://www.amazon.co.uk';
+
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const asin = (card.getAttribute('data-asin') || '').trim();
+      if (!asin || seenAsins.has(asin)) {
+        continue;
+      }
+
+      const titleEl = card.querySelector(
+        '[data-cy="title-recipe"] h2 span, h2 a span, h2 span.a-text-normal, h2'
+      );
+      const title = titleEl ? (titleEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      if (!title) {
+        continue;
+      }
+
+      // Active offer price (avoid strike-through RRP price)
+      let priceText = '';
+      const activePriceEl = card.querySelector('.a-price:not([data-a-strike="true"]) .a-offscreen');
+      if (activePriceEl) {
+        priceText = (activePriceEl.textContent || '').trim();
+      }
+      if (!priceText) {
+        const whole = card.querySelector('.a-price:not([data-a-strike="true"]) .a-price-whole');
+        const frac = card.querySelector('.a-price:not([data-a-strike="true"]) .a-price-fraction');
+        if (whole) {
+          const w = (whole.textContent || '').replace(/[^\d.,]/g, '').replace(/[.,]$/, '');
+          const f = frac ? (frac.textContent || '').replace(/[^\d]/g, '') : '00';
+          if (w) priceText = `${w}.${f}`;
+        }
+      }
+      // Secondary fallback: "More buying choices £XX.XX (used & new offers)"
+      if (!priceText) {
+        const secondaryEl = card.querySelector('[data-cy="secondary-offer-recipe"] .a-color-base, .s-price-instructions-style .a-color-base');
+        if (secondaryEl) {
+          priceText = (secondaryEl.textContent || '').trim();
+        }
+      }
+
+      const parsedPrice = core.parsePriceWithCurrency(priceText, fallbackCurrency);
+      if (!parsedPrice || parsedPrice.amount <= 0) {
+        continue;
+      }
+
+      // Optional list / RRP strike-through price ("Was £XX" / "RRP £XX")
+      let listPrice = null;
+      const strikeEl = card.querySelector('.a-price[data-a-strike="true"] .a-offscreen, .a-text-price .a-offscreen');
+      if (strikeEl) {
+        const parsedStrike = core.parsePriceWithCurrency((strikeEl.textContent || '').trim(), parsedPrice.currency);
+        if (parsedStrike && parsedStrike.amount > parsedPrice.amount) {
+          listPrice = parsedStrike.amount;
+        }
+      }
+      const rrpDropPct =
+        listPrice && listPrice > parsedPrice.amount
+          ? Math.round(((listPrice - parsedPrice.amount) / listPrice) * 100)
+          : null;
+
+      const cardText = (card.textContent || '').replace(/\s+/g, ' ');
+      const isResale =
+        isWarehousePage || /\b(?:amazon resale|amazon warehouse|used\s*-|gebraucht\s*-)\b/i.test(cardText);
+
+      const canonicalUrl = `${origin}/dp/${encodeURIComponent(asin)}`;
+      seenAsins.add(asin);
+      items.push({
+        id: `amz-${asin}`,
+        asin,
+        cardEl: card,
+        title,
+        url: canonicalUrl,
+        price: parsedPrice.amount,
+        currency: parsedPrice.currency,
+        shipping: 0,
+        listPrice,
+        rrpDropPct,
+        isResale,
+        listingType: 'bin',
+        bidCount: null,
+        timeLeftText: '',
+        timeLeftMinutes: null
+      });
+    }
+
+    return items;
   }
 
   function init(ctx) {
@@ -918,11 +1029,27 @@
           <option value="vinted_uk">Vinted UK Active</option>
           <option value="page_median">Page Median (Instant)</option>
         `
-        : `
-          <option value="page_median" selected>Vinted Page Median (Instant)</option>
-          <option value="ebay_uk_sold">eBay UK Sold (1-Click Sync)</option>
-          <option value="ebay_us_sold">eBay US Sold (Auto)</option>
-        `;
+        : site === 'amazon'
+          ? workingCurrency === 'USD'
+            ? `
+              <option value="ebay_us_sold" selected>eBay US Sold (Auto)</option>
+              <option value="page_median">Amazon Page Median</option>
+            `
+            : workingCurrency === 'EUR'
+              ? `
+                <option value="ebay_de_sold" selected>eBay DE Sold (Auto)</option>
+                <option value="page_median">Amazon Page Median</option>
+              `
+              : `
+                <option value="vinted_uk" selected>Vinted UK Active (Auto)</option>
+                <option value="ebay_uk_sold">eBay UK Sold (1-Click Sync)</option>
+                <option value="page_median">Amazon Page Median</option>
+              `
+          : `
+            <option value="page_median" selected>Vinted Page Median (Instant)</option>
+            <option value="ebay_uk_sold">eBay UK Sold (1-Click Sync)</option>
+            <option value="ebay_us_sold">eBay US Sold (Auto)</option>
+          `;
 
     const quickJumpHtml =
       site === 'ebay'
@@ -934,14 +1061,23 @@
             <a class="sc-btn" id="sc-jump-all" href="#">All</a>
           </div>
         `
-        : `
-          <div class="sc-sniper-bar">
-            <span class="sc-label">Quick Hunt:</span>
-            <a class="sc-btn sc-btn-green" id="sc-jump-newest" href="#">⚡ Newest First</a>
-            <a class="sc-btn" id="sc-jump-low" href="#">${currSym} Low → High</a>
-            <a class="sc-btn sc-btn-amber" id="sc-sync-ebay-btn" href="#" target="_blank" rel="noopener">eBay UK Sold ↗</a>
-          </div>
-        `;
+        : site === 'amazon'
+          ? `
+            <div class="sc-sniper-bar">
+              <span class="sc-label">Quick Hunt:</span>
+              <a class="sc-btn sc-btn-amber" id="sc-jump-resale" href="#">📦 Amazon Resale</a>
+              <a class="sc-btn" id="sc-jump-amz-all" href="#">All New</a>
+              <a class="sc-btn sc-btn-green" id="sc-sync-ebay-btn" href="#" target="_blank" rel="noopener">${defaultMarket.name} Sold ↗</a>
+            </div>
+          `
+          : `
+            <div class="sc-sniper-bar">
+              <span class="sc-label">Quick Hunt:</span>
+              <a class="sc-btn sc-btn-green" id="sc-jump-newest" href="#">⚡ Newest First</a>
+              <a class="sc-btn" id="sc-jump-low" href="#">${currSym} Low → High</a>
+              <a class="sc-btn sc-btn-amber" id="sc-sync-ebay-btn" href="#" target="_blank" rel="noopener">eBay UK Sold ↗</a>
+            </div>
+          `;
 
     const filterChipsHtml =
       site === 'ebay'
@@ -952,10 +1088,16 @@
           <button type="button" class="sc-chip" data-filter="auction">Auction</button>
           <button type="button" class="sc-chip sniper" data-filter="sniper">⏱ ≤60m</button>
         `
-        : `
-          <button type="button" class="sc-chip active" data-filter="all">All</button>
-          <button type="button" class="sc-chip" data-filter="deals">🔥 Deals Only</button>
-        `;
+        : site === 'amazon'
+          ? `
+            <button type="button" class="sc-chip active" data-filter="all">All</button>
+            <button type="button" class="sc-chip" data-filter="deals">🔥 Deals</button>
+            <button type="button" class="sc-chip sniper" data-filter="rrp_drop">📉 RRP Drop</button>
+          `
+          : `
+            <button type="button" class="sc-chip active" data-filter="all">All</button>
+            <button type="button" class="sc-chip" data-filter="deals">🔥 Deals Only</button>
+          `;
 
     const card = document.createElement('section');
     card.className = 'sc-card';
@@ -964,7 +1106,7 @@
         <div class="sc-brand">
           <span class="sc-logo">${currSym}</span>
           <span class="sc-title">Deal Scanner</span>
-          <span class="sc-ver">v2.4</span>
+          <span class="sc-ver">v2.5</span>
           <span class="sc-pill-count" id="sc-pill-count" data-empty="true">Scanning...</span>
           <span class="sc-pill-med" id="sc-pill-med"></span>
         </div>
@@ -1079,6 +1221,8 @@
       jumpAll: shadow.getElementById('sc-jump-all'),
       jumpNewest: shadow.getElementById('sc-jump-newest'),
       jumpLow: shadow.getElementById('sc-jump-low'),
+      jumpResale: shadow.getElementById('sc-jump-resale'),
+      jumpAmzAll: shadow.getElementById('sc-jump-amz-all'),
       syncEbayBtn: shadow.getElementById('sc-sync-ebay-btn')
     };
 
@@ -1100,6 +1244,12 @@
         if (els.jumpBin) els.jumpBin.href = buildEbaySortUrl('new_bin');
         if (els.jumpAuction) els.jumpAuction.href = buildEbaySortUrl('ending_auction');
         if (els.jumpAll) els.jumpAll.href = buildEbaySortUrl('all');
+      } else if (site === 'amazon') {
+        if (els.jumpResale) els.jumpResale.href = buildAmazonResaleUrl(true);
+        if (els.jumpAmzAll) els.jumpAmzAll.href = buildAmazonResaleUrl(false);
+        if (els.syncEbayBtn) {
+          els.syncEbayBtn.href = core.buildEbaySoldCompsUrl(q || 'deal', defaultMarket.id, 8, 'any');
+        }
       } else {
         if (els.jumpNewest) els.jumpNewest.href = buildVintedSortUrl('newest_first');
         if (els.jumpLow) els.jumpLow.href = buildVintedSortUrl('price_low_to_high');
@@ -1187,7 +1337,9 @@
       const scanned =
         site === 'ebay'
           ? scanEbaySearchCards(core, document, workingCurrency)
-          : scanVintedCatalogCards(core, document, workingCurrency);
+          : site === 'amazon'
+            ? scanAmazonSearchCards(core, document, workingCurrency)
+            : scanVintedCatalogCards(core, document, workingCurrency);
       state.lastItems = scanned;
 
       const customVal = parseFloat(els.customBench.value);
@@ -1198,12 +1350,13 @@
       const maxBidsVal = els.maxBids ? els.maxBids.value : '';
 
       const useExternal = els.benchSource.value !== 'page_median' && state.externalBenchmark > 0;
+      const isRrpDropMode = state.filterMode === 'rrp_drop';
 
       const ranking = core.rankGridDeals(scanned, {
         targetCurrency: workingCurrency,
         fxRates: state.fxRates,
         titleFilter: els.titleFilter.value,
-        filterMode: state.filterMode,
+        filterMode: isRrpDropMode ? 'all' : state.filterMode,
         maxBids: maxBidsVal === '' ? null : parseInt(maxBidsVal, 10),
         customBenchmark: Number.isFinite(customVal) && customVal > 0 ? customVal : 0,
         externalBenchmark: useExternal ? state.externalBenchmark : 0,
@@ -1215,6 +1368,13 @@
         minRoiPct: Number.isFinite(minRoi) ? minRoi : 25,
         sniperMaxMinutes: 60
       });
+
+      if (isRrpDropMode) {
+        ranking.filtered = ranking.scoredAll
+          .filter((it) => it.rrpDropPct !== null && it.rrpDropPct >= 15)
+          .sort((a, b) => (b.rrpDropPct || 0) - (a.rrpDropPct || 0));
+        ranking.topDeals = ranking.filtered;
+      }
 
       decorateCards(ranking, scanned);
 
@@ -1272,7 +1432,9 @@
 
       // Render Top Deals list
       const listItems = ranking.topDeals.slice(0, 15);
-      els.dealsSummary.textContent = `Top Opportunities (${ranking.topDeals.length} of ${ranking.matchedCount})`;
+      els.dealsSummary.textContent = isRrpDropMode
+        ? `RRP Price Drops (${ranking.topDeals.length} of ${ranking.matchedCount})`
+        : `Top Opportunities (${ranking.topDeals.length} of ${ranking.matchedCount})`;
 
       if (ranking.totalOnPage === 0) {
         els.list.innerHTML = `<div class="sc-empty">No listings detected yet — scroll or click ↻ to rescan.</div>`;
@@ -1280,16 +1442,22 @@
       }
 
       if (listItems.length === 0) {
-        els.list.innerHTML = `<div class="sc-empty">No items meet Min Profit (${core.formatMoney(Number.isFinite(minProfit) ? minProfit : 10, workingCurrency)}) right now.<br/>Try lowering Min Profit, switching Sort to Newest / Ending Soonest, or setting Custom Resale.</div>`;
+        els.list.innerHTML = `<div class="sc-empty">No items meet Min Profit (${core.formatMoney(Number.isFinite(minProfit) ? minProfit : 10, workingCurrency)}) right now.<br/>Try lowering Min Profit, switching Sort to Newest / Resale, or setting Custom Resale.</div>`;
         return;
       }
 
       els.list.innerHTML = listItems
         .map((it) => {
           const buyStr = core.formatMoney(it.buyTotal, workingCurrency);
-          const profitStr = core.formatMoney(it.netProfit, workingCurrency, true);
+          const profitStr =
+            it.netProfit !== null ? core.formatMoney(it.netProfit, workingCurrency, true) : '—';
           const roiStr = it.roiPct !== null ? `+${Math.round(it.roiPct)}% ROI` : '';
           const discStr = it.discountPct !== null && it.discountPct > 0 ? `-${Math.round(it.discountPct)}%` : '';
+          const rrpTag =
+            it.rrpDropPct && it.rrpDropPct >= 15
+              ? `<span class="sc-tag-sniper">-${it.rrpDropPct}% RRP</span>`
+              : '';
+          const resaleTag = it.isResale ? `<span class="sc-tag-sniper">Resale</span>` : '';
           const sniperTag =
             it.listingType === 'auction'
               ? `<span class="sc-tag-sniper">⏱ ${formatMinutesCompact(it.timeLeftMinutes) || 'Auction'}${it.bidCount !== null ? ` · ${it.bidCount}b` : ''}</span>`
@@ -1299,13 +1467,15 @@
             <div class="sc-deal-row" data-tier="${it.tier}" data-item-id="${escapeHtml(it.id)}">
               <div class="sc-deal-top">
                 <div class="sc-deal-title">${escapeHtml(it.title)}</div>
-                <div class="sc-deal-profit">${profitStr}</div>
+                <div class="sc-deal-profit">${isRrpDropMode && it.rrpDropPct ? `-${it.rrpDropPct}%` : profitStr}</div>
               </div>
               <div class="sc-deal-meta">
                 <div class="sc-deal-tags">
                   <span>Buy ${buyStr}</span>
-                  <span>${roiStr}</span>
-                  ${discStr ? `<span>${discStr}</span>` : ''}
+                  ${roiStr ? `<span>${roiStr}</span>` : ''}
+                  ${discStr && !isRrpDropMode ? `<span>${discStr}</span>` : ''}
+                  ${rrpTag}
+                  ${resaleTag}
                   ${sniperTag}
                 </div>
                 <a class="sc-open-link" href="${escapeHtml(it.url)}" target="_blank" rel="noopener">Open ↗</a>
@@ -1480,14 +1650,17 @@
         return;
       }
 
-      // 4) eBay US Sold on Vinted catalog (background fetch with live FX)
-      if (source === 'ebay_us_sold') {
-        state.externalStatusText = 'Fetching eBay US Sold median...';
+      // 4) eBay US / DE Sold (background fetch with live FX)
+      if (source === 'ebay_us_sold' || source === 'ebay_de_sold') {
+        const targetMarketId = source === 'ebay_de_sold' ? 'ebay_de' : 'ebay_us';
+        const targetMarketCurr = source === 'ebay_de_sold' ? 'EUR' : 'USD';
+        const targetMarketLabel = source === 'ebay_de_sold' ? 'eBay DE Sold' : 'eBay US Sold';
+        state.externalStatusText = `Fetching ${targetMarketLabel} median...`;
         renderScanner();
         const bgResp = await sendRuntimeMessage(
           {
             type: 'FETCH_SOLD_COMPS',
-            marketId: 'ebay_us',
+            marketId: targetMarketId,
             query,
             condition: 'any',
             forceRefresh: Boolean(forceRefresh)
@@ -1496,17 +1669,17 @@
         );
         if (seq !== state.fetchSeq) return;
         if (bgResp && bgResp.ok && bgResp.html && !bgResp.blocked) {
-          const parsed = core.parseEbaySoldHtml(bgResp.html, 'USD');
+          const parsed = core.parseEbaySoldHtml(bgResp.html, targetMarketCurr);
           if (!parsed.blocked && parsed.items.length >= 2) {
             const summary = core.analyzeSoldComps(parsed.items, {
               targetCurrency: workingCurrency,
-              marketCurrency: 'USD',
+              marketCurrency: targetMarketCurr,
               fxRates: state.fxRates,
               query
             });
             if (summary && summary.median > 0) {
               state.externalBenchmark = summary.median;
-              state.externalBenchmarkLabel = 'eBay US Sold';
+              state.externalBenchmarkLabel = targetMarketLabel;
               state.externalSampleCount = summary.count;
               state.externalStatusText = '';
               renderScanner();
@@ -1514,7 +1687,7 @@
             }
           }
         }
-        state.externalStatusText = 'eBay US lookup failed — using Page Median';
+        state.externalStatusText = `${targetMarketLabel} lookup failed — using Page Median`;
         renderScanner();
       }
     }
@@ -1580,16 +1753,18 @@
       renderScanner();
     });
 
-    // Live-receive eBay UK Sold sync when user clicks "eBay UK Sold ↗" on Vinted
+    // Live-receive eBay UK Sold sync when user clicks "eBay UK Sold ↗" on Vinted or Amazon UK
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local' || !changes[SYNCED_COMPS_STORAGE_KEY]) {
           return;
         }
         const nextVal = changes[SYNCED_COMPS_STORAGE_KEY].newValue;
-        if (site === 'vinted' && nextVal && nextVal.marketId === 'ebay_uk') {
-          els.benchSource.value = 'ebay_uk_sold';
-          loadBenchmark(false);
+        if ((site === 'vinted' || site === 'amazon') && nextVal && nextVal.marketId === 'ebay_uk') {
+          if (Array.from(els.benchSource.options).some((o) => o.value === 'ebay_uk_sold')) {
+            els.benchSource.value = 'ebay_uk_sold';
+            loadBenchmark(false);
+          }
         }
       });
     }
@@ -1625,6 +1800,10 @@
       if (site === 'vinted') {
         const p = new URLSearchParams(window.location.search);
         return core.isVintedBrowsePath(window.location.pathname) && p.get('flipcalc_sync') !== '1';
+      }
+      if (site === 'amazon') {
+        const p = new URLSearchParams(window.location.search);
+        return core.isAmazonBrowsePath(window.location.pathname) && p.get('flipcalc_amz_ref') !== '1';
       }
       return false;
     };
@@ -1708,6 +1887,7 @@
   root.UKFlipCalcScanner = {
     init,
     scanEbaySearchCards,
-    scanVintedCatalogCards
+    scanVintedCatalogCards,
+    scanAmazonSearchCards
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

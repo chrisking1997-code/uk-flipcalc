@@ -367,11 +367,128 @@
     };
   }
 
+  /**
+   * Extract Title, Buy Box Price (New or Amazon Resale / Used), Delivery, and Condition from Amazon UK/US/DE.
+   */
+  function extractAmazonData(fxRates) {
+    const siteCurrency = SITE_INFO.currency || 'GBP';
+
+    let title = queryFirstText(['#productTitle', 'span#title', '#ebooksProductTitle']);
+    if (!title) {
+      const ogTitle = document.querySelector('meta[property="og:title"]');
+      title = ((ogTitle && ogTitle.content) || document.title || '')
+        .replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '')
+        .trim();
+    }
+
+    // Detect whether user is viewing an Amazon Resale / Used offer
+    const buyboxText = (
+      (document.querySelector('#desktop_buybox, #buybox, #usedBuySection, #merchant-info') || {})
+        .innerText || ''
+    ).replace(/\s+/g, ' ');
+    const usedAccordionSelected = Boolean(
+      document.querySelector('#usedAccordionRow .a-icon-radio-active, #newAccordionRow ~ #usedAccordionRow[aria-expanded="true"]')
+    );
+    const isResaleOrUsed =
+      usedAccordionSelected ||
+      /\b(?:amazon resale|amazon warehouse|buy used|used\s*-\s*(?:like new|very good|good|acceptable)|gebraucht\s*-)\b/i.test(
+        buyboxText
+      );
+
+    let price = null;
+    let detectedCurrency = siteCurrency;
+    const priceSelectors = isResaleOrUsed
+      ? [
+          '#usedBuySection .a-price .a-offscreen',
+          '#usedAccordionRow .a-price .a-offscreen',
+          '#corePriceDisplay_desktop_feature_div .a-price:not([data-a-strike="true"]) .a-offscreen',
+          '#corePrice_feature_div .a-price:not([data-a-strike="true"]) .a-offscreen',
+          '.apexPriceToPay .a-offscreen',
+          '#price_inside_buybox'
+        ]
+      : [
+          '#corePriceDisplay_desktop_feature_div .a-price:not([data-a-strike="true"]) .a-offscreen',
+          '#corePrice_feature_div .a-price:not([data-a-strike="true"]) .a-offscreen',
+          '.apexPriceToPay .a-offscreen',
+          '#price_inside_buybox',
+          '#priceblock_dealprice',
+          '#priceblock_ourprice',
+          '#newBuyBoxPrice',
+          '#usedBuySection .a-price .a-offscreen'
+        ];
+
+    for (const sel of priceSelectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const parsed = core.parsePriceWithCurrency((el.textContent || '').trim(), siteCurrency);
+        if (parsed !== null && parsed.amount > 0) {
+          price = parsed.amount;
+          detectedCurrency = parsed.currency;
+          break;
+        }
+      }
+    }
+
+    if (price === null) {
+      const whole = document.querySelector('#corePriceDisplay_desktop_feature_div .a-price-whole, #corePrice_feature_div .a-price-whole');
+      const frac = document.querySelector('#corePriceDisplay_desktop_feature_div .a-price-fraction, #corePrice_feature_div .a-price-fraction');
+      if (whole) {
+        const w = (whole.textContent || '').replace(/[^\d.,]/g, '').replace(/[.,]$/, '');
+        const f = frac ? (frac.textContent || '').replace(/[^\d]/g, '') : '00';
+        const parsed = core.parsePriceWithCurrency(`${w}.${f}`, siteCurrency);
+        if (parsed && parsed.amount > 0) {
+          price = parsed.amount;
+          detectedCurrency = parsed.currency;
+        }
+      }
+    }
+
+    // Delivery / Prime shipping
+    let inboundShipping = 0;
+    let inboundHint = isResaleOrUsed ? 'Amazon Resale · Free' : 'Prime / Free';
+    const deliveryText = queryFirstText([
+      '#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE',
+      '#mir-layout-DELIVERY_BLOCK',
+      '#deliveryBlockMessage',
+      '#exports_desktop_qualifiedBuybox_tlc_feature_div'
+    ]);
+    if (deliveryText) {
+      if (/\b(?:free|gratis|kostenlos|prime)\b/i.test(deliveryText) && !/(?:£|€|\$)\s*\d/.test(deliveryText)) {
+        inboundShipping = 0;
+        inboundHint = isResaleOrUsed ? 'Amazon Resale · Free' : 'Prime / Free';
+      } else {
+        const shipParsed = core.parsePriceWithCurrency(deliveryText, detectedCurrency);
+        if (shipParsed !== null) {
+          const converted = core.convertCurrency(shipParsed.amount, shipParsed.currency, detectedCurrency, fxRates);
+          inboundShipping = converted !== null ? converted : shipParsed.amount;
+          inboundHint = inboundShipping === 0
+            ? (isResaleOrUsed ? 'Amazon Resale · Free' : 'Prime / Free')
+            : `${isResaleOrUsed ? 'Resale · ' : ''}Delivery ${core.formatMoney(inboundShipping, detectedCurrency)}`;
+        }
+      }
+    }
+
+    return {
+      site: 'amazon',
+      siteLabel: SITE_INFO.siteLabel || 'Amazon UK',
+      currency: detectedCurrency,
+      title,
+      titleEnrichedLabel: isResaleOrUsed ? 'Amazon Resale' : 'Auto-detected',
+      condition: isResaleOrUsed ? 'used' : 'new',
+      buyPrice: price,
+      inboundShipping,
+      inboundHint
+    };
+  }
+
   function extractPageData(fxRates) {
-    return SITE === 'ebay' ? extractEbayData(fxRates) : extractVintedData();
+    if (SITE === 'ebay') return extractEbayData(fxRates);
+    if (SITE === 'amazon') return extractAmazonData(fxRates);
+    return extractVintedData();
   }
 
   const SYNCED_COMPS_STORAGE_KEY = 'uk_flipcalc_synced_comps_v1';
+  const AMAZON_REF_STORAGE_KEY = 'uk_flipcalc_amazon_ref_v1';
   const PREFS_STORAGE_KEY = 'uk_flipcalc_prefs_v1';
 
   function loadUserPrefs() {
@@ -744,6 +861,97 @@
     }
   }
 
+  function saveAmazonRef(payload) {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+      return;
+    }
+    chrome.storage.local.set({ [AMAZON_REF_STORAGE_KEY]: payload }).catch(() => {});
+  }
+
+  function readAmazonRef() {
+    return new Promise((resolve) => {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(null);
+        return;
+      }
+      chrome.storage.local.get(AMAZON_REF_STORAGE_KEY, (data) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve((data && data[AMAZON_REF_STORAGE_KEY]) || null);
+      });
+    });
+  }
+
+  /**
+   * On Amazon search pages opened via the FlipCalc "Amz ↗" button (flipcalc_amz_ref=1),
+   * read live Amazon retail prices and sync the new-price ceiling back to eBay/Vinted tabs.
+   */
+  function initAmazonRefSyncWidget() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('flipcalc_amz_ref') !== '1') {
+      return;
+    }
+    const query = (params.get('k') || '').trim();
+    if (!query) {
+      return;
+    }
+
+    const sym = core.getCurrencySymbol(SITE_INFO.currency);
+    const pill = createSyncPillHost(
+      `<span class="fc-sync-logo">${sym}</span><span>FlipCalc reading ${SITE_INFO.siteLabel} retail prices...</span>`
+    );
+
+    const runParse = () => {
+      if (!window.UKFlipCalcScanner || typeof window.UKFlipCalcScanner.scanAmazonSearchCards !== 'function') {
+        return false;
+      }
+      const items = window.UKFlipCalcScanner.scanAmazonSearchCards(core, document, SITE_INFO.currency);
+      if (!items || items.length === 0) {
+        return false;
+      }
+      const summary = core.analyzeSoldComps(
+        items.map((it) => ({ title: it.title, price: it.price, currency: it.currency })),
+        {
+          targetCurrency: SITE_INFO.currency,
+          marketCurrency: SITE_INFO.currency,
+          fxRates: core.FALLBACK_FX_RATES,
+          query
+        }
+      );
+      if (!summary || summary.count === 0) {
+        return false;
+      }
+      saveAmazonRef({
+        query: normalizeQueryKey(query),
+        siteLabel: SITE_INFO.siteLabel,
+        currency: SITE_INFO.currency,
+        median: summary.median,
+        low: summary.p25,
+        count: summary.count,
+        updatedAt: Date.now()
+      });
+      const med = core.formatMoney(summary.median, SITE_INFO.currency);
+      const low = core.formatMoney(summary.p25, SITE_INFO.currency);
+      pill.innerHTML = `
+        <span class="fc-sync-logo">${sym}</span>
+        <span>${SITE_INFO.siteLabel} New</span>
+        <span class="fc-sync-med">Med ${med}</span>
+        <span class="fc-sync-sub">(Low ${low}) • Synced ✓</span>
+      `;
+      return true;
+    };
+
+    if (!runParse()) {
+      setTimeout(() => {
+        if (!runParse()) {
+          pill.innerHTML = `<span class="fc-sync-logo">${sym}</span><span class="fc-sync-sub">FlipCalc: no Amazon prices detected on this page</span>`;
+        }
+      }, 1500);
+    }
+  }
+
   function createWidget() {
     const host = document.createElement('div');
     host.id = HOST_ID;
@@ -772,7 +980,10 @@
       shadow.appendChild(link);
     }
 
-    const initialDefaultMarketId = SITE === 'vinted' ? 'vinted_uk' : SITE_INFO.marketId || 'ebay_uk';
+    const initialDefaultMarketId =
+      SITE === 'vinted' || (SITE === 'amazon' && SITE_INFO.currency === 'GBP')
+        ? 'vinted_uk'
+        : SITE_INFO.marketId || 'ebay_uk';
     const defaultMarket = core.COMPS_MARKETS[initialDefaultMarketId] || core.COMPS_MARKETS.ebay_uk;
     const marketOptionsHtml = Object.values(core.COMPS_MARKETS)
       .map(
@@ -782,7 +993,9 @@
       .join('');
 
     const defaultPlatformId =
-      SITE === 'vinted' ? 'ebay_private' : defaultMarket.defaultPlatform || 'ebay_private';
+      SITE === 'vinted' || (SITE === 'amazon' && SITE_INFO.currency === 'GBP')
+        ? 'ebay_private'
+        : defaultMarket.defaultPlatform || 'ebay_private';
     const platformOptionsHtml = Object.values(core.PLATFORMS)
       .map(
         (p) =>
@@ -791,7 +1004,9 @@
       .join('');
 
     const initialOutbound =
-      SITE === 'vinted' ? 3.5 : defaultMarket.defaultOutbound;
+      SITE === 'vinted' || (SITE === 'amazon' && SITE_INFO.currency === 'GBP')
+        ? 3.5
+        : defaultMarket.defaultOutbound;
     const initialSymbol = core.getCurrencySymbol(SITE_INFO.currency);
 
     const wrapper = document.createElement('div');
@@ -950,6 +1165,11 @@
 
             <div class="fc-samples" id="fc-samples"></div>
 
+            <div class="fc-amz-ref" id="fc-amz-ref">
+              <span id="fc-amz-ref-label">Amazon New Ref</span>
+              <span class="fc-amz-ref-val" id="fc-amz-ref-val">—</span>
+            </div>
+
             <div class="fc-fx-note" id="fc-fx-note"></div>
           </div>
 
@@ -999,6 +1219,7 @@
               <span id="fc-comps-btn-label">View ${defaultMarket.name}</span>
             </button>
             <button type="button" class="fc-cross-btn" id="fc-cross-btn" title="Cross-check on the other platform &amp; auto-sync">eBay Sold ↗</button>
+            <button type="button" class="fc-amz-btn${SITE === 'amazon' ? ' fc-hidden' : ''}" id="fc-amazon-btn" title="Check Amazon brand-new retail price ceiling &amp; sync back">Amz ↗</button>
           </div>
           <div class="fc-query-preview" id="fc-query-preview"></div>
         </div>
@@ -1048,6 +1269,9 @@
       tierMedianVal: shadow.getElementById('fc-tier-median-val'),
       tierP75Val: shadow.getElementById('fc-tier-p75-val'),
       samplesBox: shadow.getElementById('fc-samples'),
+      amzRef: shadow.getElementById('fc-amz-ref'),
+      amzRefLabel: shadow.getElementById('fc-amz-ref-label'),
+      amzRefVal: shadow.getElementById('fc-amz-ref-val'),
       fxNote: shadow.getElementById('fc-fx-note'),
       verdictBox: shadow.getElementById('fc-verdict'),
       verdictBadge: shadow.getElementById('fc-verdict-badge'),
@@ -1064,6 +1288,7 @@
       compsBtn: shadow.getElementById('fc-comps-btn'),
       compsBtnLabel: shadow.getElementById('fc-comps-btn-label'),
       crossBtn: shadow.getElementById('fc-cross-btn'),
+      amazonBtn: shadow.getElementById('fc-amazon-btn'),
       queryPreview: shadow.getElementById('fc-query-preview'),
       currencyPrefixes: shadow.querySelectorAll('[data-currency-prefix]')
     };
@@ -1745,6 +1970,36 @@
       window.open(url, '_blank', 'noopener,noreferrer');
     });
 
+    if (els.amazonBtn) {
+      els.amazonBtn.addEventListener('click', () => {
+        const title = els.titleInput.value.trim();
+        const url = core.buildAmazonSearchUrl(title, workingCurrency, 6, { withRefFlag: true });
+        window.open(url, '_blank', 'noopener,noreferrer');
+      });
+    }
+
+    function applyAmazonRefIfMatching(ref) {
+      if (SITE === 'amazon' || !els.amzRef || !ref || !ref.median || Date.now() - ref.updatedAt > 20 * 60 * 1000) {
+        return;
+      }
+      const rawTitle = els.titleInput.value.trim();
+      const q6 = core.cleanTitleForSearch(rawTitle, 6);
+      const q4 = core.cleanTitleForSearch(rawTitle, 4);
+      if (!queriesMatch(ref.query, q6, q4)) {
+        return;
+      }
+      const medConverted = core.convertCurrency(ref.median, ref.currency || 'GBP', workingCurrency, fxRates);
+      const lowConverted = core.convertCurrency(ref.low, ref.currency || 'GBP', workingCurrency, fxRates);
+      if (!medConverted) {
+        return;
+      }
+      const medStr = core.formatMoney(medConverted, workingCurrency);
+      const lowStr = lowConverted ? core.formatMoney(lowConverted, workingCurrency) : '';
+      els.amzRefLabel.textContent = `${ref.siteLabel || 'Amazon'} New Ceiling`;
+      els.amzRefVal.textContent = lowStr && lowStr !== medStr ? `${medStr} (Low ${lowStr})` : medStr;
+      els.amzRef.classList.add('fc-visible');
+    }
+
     applyCurrencySymbols();
     renderConditionButton();
     applyMinimizedState();
@@ -1772,6 +2027,11 @@
 
     // Initial DOM extraction
     const completeOnInit = syncFromDom(false);
+
+    // Check if an Amazon retail price ceiling was recently synced for this item
+    if (SITE !== 'amazon') {
+      readAmazonRef().then((ref) => applyAmazonRefIfMatching(ref));
+    }
 
     // Restore saved user defaults (market, fee platform, outbound post, target ROI) before auto-fetching comps
     loadUserPrefs().then((prefs) => {
@@ -1859,6 +2119,9 @@
           return;
         }
         els.resaleInput.value = '';
+        if (els.amzRef) {
+          els.amzRef.classList.remove('fc-visible');
+        }
         rawCompsItems = [];
         lastCompsSummary = null;
         lastQueriedKey = '';
@@ -1869,14 +2132,20 @@
       }
     };
 
-    // Live-sync comps whenever user opens an eBay Sold or Vinted Active comps tab
+    // Live-sync comps whenever user opens an eBay Sold, Vinted Active, or Amazon Ref tab
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== 'local' || !changes[SYNCED_COMPS_STORAGE_KEY]) {
+        if (areaName !== 'local') {
           return;
         }
-        const nextVal = changes[SYNCED_COMPS_STORAGE_KEY].newValue;
-        applySyncedIfMatching(nextVal, true, true);
+        if (changes[SYNCED_COMPS_STORAGE_KEY]) {
+          const nextVal = changes[SYNCED_COMPS_STORAGE_KEY].newValue;
+          applySyncedIfMatching(nextVal, true, true);
+        }
+        if (changes[AMAZON_REF_STORAGE_KEY]) {
+          const nextRef = changes[AMAZON_REF_STORAGE_KEY].newValue;
+          applyAmazonRefIfMatching(nextRef);
+        }
       });
     }
 
@@ -1938,6 +2207,25 @@
       if (!window.location.pathname.startsWith('/items/')) {
         // On Vinted homepage / non-browse pages, stay invisible and wait for Next.js SPA navigation
         ensureVintedSpaWatcher();
+        return;
+      }
+    }
+
+    if (SITE === 'amazon') {
+      const params = new URLSearchParams(window.location.search);
+      if (core.isAmazonBrowsePath(window.location.pathname)) {
+        if (params.get('flipcalc_amz_ref') === '1') {
+          initAmazonRefSyncWidget();
+        } else if (window.UKFlipCalcScanner && typeof window.UKFlipCalcScanner.init === 'function') {
+          window.UKFlipCalcScanner.init({
+            core,
+            siteInfo: SITE_INFO,
+            onLeaveSearchPage: bootstrap
+          });
+        }
+        return;
+      }
+      if (!core.isAmazonItemPath(window.location.pathname)) {
         return;
       }
     }
